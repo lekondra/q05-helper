@@ -103,7 +103,9 @@ label.f{display:flex;flex-direction:column;gap:5px;font-size:14px;color:var(--mu
 label.f input,label.f select{font-size:16px;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink)}
 .odo{font:600 28px var(--f-mono)!important;letter-spacing:.04em}
 .odo-row{display:flex;gap:8px;align-items:end}
-.odo-row label{flex:1}
+.odo-row label{flex:1;min-width:0}
+.odo-row input{width:100%;min-width:0}
+@media(max-width:480px){.odo-row{flex-wrap:wrap}.odo-row label{flex-basis:100%}}
 .sum{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .sum .big{font:600 20px/1.3 var(--f-display)}
 .pill{display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:999px;white-space:nowrap}
@@ -724,6 +726,7 @@ footer a{color:var(--accent)}
   function currentKm(S) {
     let km = S.deliveryKm || 0;
     (S.odo || []).forEach(o => { if (o.km > km) km = o.km; });
+    (S.charges || []).forEach(c => { if (Number.isFinite(c.km) && c.km > km) km = c.km; });
     return km;
   }
   function perDay(S, today) {
@@ -1181,9 +1184,10 @@ $('#chForm').addEventListener('submit', e => {
   const d = $('#chDate').value, km = Math.round(+$('#chKm').value), kwh = +$('#chKwh').value;
   if (!d || !(km >= 0) || !(kwh > 0)) return;
   const cost = $('#chCost').value === '' ? 0 : +$('#chCost').value;
+  const previousKm = curKm();
   S.charges = S.charges || [];
   S.charges.push({ id: String(Date.now()), d, km, kwh, cost, type: $('#chType').value, s1: $('#chS1').value, s2: $('#chS2').value });
-  if (!expense && km > curKm()) { S.odo = (S.odo || []).filter(o => o.d !== d); S.odo.push({ d, km }); }
+  if (km > previousKm) { S.odo = (S.odo || []).filter(o => o.d !== d); S.odo.push({ d, km }); }
   save();
   ['chKwh', 'chCost', 'chS1', 'chS2'].forEach(i => { $('#' + i).value = ''; });
   $('#chKm').value = '';
