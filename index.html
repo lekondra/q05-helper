@@ -1163,8 +1163,35 @@ function chargeStats() {
   });
   return { rows, avg: dist >= 50 ? kwh / dist * 100 : null, dist, costPer100: costKm >= 50 && cost > 0 ? cost / costKm * 100 : null, totalKwh, totalCost, hasCost };
 }
+function batteryStats(rows) {
+  const percent = value => {
+    if (value == null || String(value).trim() === '') return null;
+    const n = Number(String(value).replace(',', '.'));
+    return Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+  };
+  const ordered = rows.slice().sort((a, b) => String(a.d).localeCompare(String(b.d)) || Number(a.km) - Number(b.km));
+  const byRow = new Map();
+  let totalKm = 0, totalPercent = 0, count = 0, last = null;
+  ordered.forEach((row, i) => {
+    let result = null;
+    if (i > 0) {
+      const previous = ordered[i - 1];
+      const start = percent(previous.s2), end = percent(row.s1);
+      const distance = Number(row.km) - Number(previous.km);
+      const used = start !== null && end !== null ? start - end : 0;
+      if (row.km != null && previous.km != null && String(row.km).trim() !== '' && String(previous.km).trim() !== '' && Number.isFinite(distance) && distance > 0 && used > 0) {
+        result = { km: distance, used, per10: distance / used * 10 };
+        totalKm += distance; totalPercent += used; count++;
+      }
+    }
+    byRow.set(row, result);
+    last = result;
+  });
+  return { byRow, last, count, totalKm, totalPercent, average: totalPercent > 0 ? totalKm / totalPercent * 10 : null };
+}
 function renderCharges() {
   const st = chargeStats();
+  const battery = batteryStats(st.rows);
   const fmt1 = n => n.toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 });
   if (!st.rows.length) {
     $('#chSum').innerHTML = '<p class="muted" style="margin:0">Пока нет записей. Добавляйте каждую зарядку с пробегом, и здесь появится средний расход на 100 км и стоимость. Для сравнения, по паспорту (цикл CLTC) расход 11,7 кВт·ч/100 км, в реальности зимой он выше.</p>';
@@ -1174,8 +1201,16 @@ function renderCharges() {
       <div><div class="big-n">${st.costPer100 ? fmt1(st.costPer100) : '—'}</div><div class="muted small">стоимость 100 км${st.costPer100 ? '' : ', укажите стоимость зарядок'}</div></div></div>
       <p class="muted small" style="margin:12px 0 0">Всего записано ${fmt1(st.totalKwh)} кВт·ч за ${st.rows.length} ${st.rows.length === 1 ? 'зарядку' : 'зарядок'}${st.hasCost ? ', потрачено ' + fmt1(st.totalCost) : ''}. Паспортный расход 11,3–11,7 кВт·ч/100 км (CLTC). Расход считается как добавленные кВт·ч, делённые на пробег с прошлой записи, и точен, если заряжаться каждый раз до одного уровня.</p>`;
   }
+  $('#chSum').innerHTML += `<div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--line)">
+    <h3>Сколько километров хватает на 10% заряда</h3>
+    <div class="grid2" style="margin-top:10px">
+      <div><div class="big-n">${battery.last ? fmt1(battery.last.per10) : '—'}</div><div class="muted small">км на 10% · последний промежуток</div></div>
+      <div><div class="big-n">${battery.average !== null ? fmt1(battery.average) : '—'}</div><div class="muted small">км на 10% · среднее по записям</div></div>
+    </div>
+    <p class="muted small" style="margin:10px 0 0">${battery.count ? 'В среднем учтено промежутков: ' + battery.count + '; пройдено ' + fmt1(battery.totalKm) + ' км, потрачено ' + fmt1(battery.totalPercent) + '% заряда суммарно.' : 'Нужны две соседние зарядки: пробег в обеих, заряд после предыдущей и до следующей.'} ${!battery.last && battery.count ? 'Для последнего промежутка недостаточно корректных данных. ' : ''}По вашим записям между зарядками. Учитывается весь расход заряда за этот промежуток, в том числе на стоянке. Записывайте каждую зарядку, иначе результат будет неточным. Среднее — общая дистанция, делённая на общий потраченный заряд и умноженная на 10; это не паспортный запас хода.</p>
+  </div>`;
   const rows = st.rows.slice().reverse();
-  $('#chList').innerHTML = rows.length ? `<table class="t"><tr><th>Дата</th><th>Пробег, км</th><th>кВт·ч</th><th>Стоимость</th><th>Где</th><th>на 100 км</th><th></th></tr>${rows.map(r => `<tr><td>${E.fmt(E.parseDate(r.d))}</td><td>${fmtKm(r.km)}</td><td>${r.kwh.toLocaleString('ru-RU')}</td><td>${r.cost > 0 ? r.cost.toLocaleString('ru-RU') : ''}</td><td>${esc(CTYPE[r.type] || '')}${r.s1 !== '' && r.s1 != null ? '<br><span class="muted">' + r.s1 + '→' + (r.s2 === '' || r.s2 == null ? '?' : r.s2) + '%</span>' : ''}</td><td>${r.cons ? fmt1(r.cons) : ''}</td><td><button class="linkbtn" type="button" data-cdel="${esc(r.id)}">Удалить</button></td></tr>`).join('')}</table>` : '<p class="muted small" style="margin:0">Записей пока нет.</p>';
+  $('#chList').innerHTML = rows.length ? `<table class="t"><tr><th>Дата</th><th>Пробег, км</th><th>кВт·ч</th><th>Стоимость</th><th>Где</th><th>на 100 км</th><th>Км на 10%</th><th></th></tr>${rows.map(r => `<tr><td>${E.fmt(E.parseDate(r.d))}</td><td>${fmtKm(r.km)}</td><td>${r.kwh.toLocaleString('ru-RU')}</td><td>${r.cost > 0 ? r.cost.toLocaleString('ru-RU') : ''}</td><td>${esc(CTYPE[r.type] || '')}${r.s1 !== '' && r.s1 != null ? '<br><span class="muted">' + r.s1 + '→' + (r.s2 === '' || r.s2 == null ? '?' : r.s2) + '%</span>' : ''}</td><td>${r.cons ? fmt1(r.cons) : ''}</td><td>${battery.byRow.get(r) ? fmt1(battery.byRow.get(r).per10) : '—'}</td><td><button class="linkbtn" type="button" data-cdel="${esc(r.id)}">Удалить</button></td></tr>`).join('')}</table>` : '<p class="muted small" style="margin:0">Записей пока нет.</p>';
   if (!$('#chDate').value) $('#chDate').value = E.iso(today());
   if (!$('#chKm').value && curKm()) $('#chKm').value = curKm();
 }
