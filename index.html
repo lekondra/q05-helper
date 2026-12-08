@@ -222,6 +222,21 @@ footer a{color:var(--accent)}
     <p class="muted small" id="pmInfo" style="margin:6px 0 0"></p>
   </div>
 
+  <div class="card">
+    <h2>Антикор: мои сроки</h2>
+    <p class="muted small">Личные настройки и рекомендации антикор-центра, не регламент производителя. Сначала отметьте обработку выполненной в списке обслуживания.</p>
+    <label class="f" for="anticorMonths">Повторная обработка — интервал, месяцев<input type="number" id="anticorMonths" min="1" step="1" value="24"></label>
+    <p class="muted small">От последней обработки, а пока её нет — от получения машины. Осмотры этот срок не меняют.</p>
+    <h3>Гарантийный осмотр антикора</h3>
+    <div class="grid2">
+      <label class="f" for="anticorCheckMonths">Через сколько месяцев после обработки<input type="number" id="anticorCheckMonths" min="1" step="1" value="5"></label>
+      <label class="f" for="anticorCheckDate">Или точная дата осмотра<input type="date" id="anticorCheckDate"></label>
+    </div>
+    <p class="muted small">Точная дата имеет приоритет. Для новой обработки отсчёт начинается заново; прежняя точная дата не переносится.</p>
+    <button class="btn ghost" id="anticorCheckSave" type="button">Назначить / изменить осмотр</button>
+    <p class="muted small" id="anticorCheckInfo" aria-live="polite"></p>
+  </div>
+
   <div class="items" id="items"></div>
 
   <div class="card">
@@ -698,8 +713,10 @@ footer a{color:var(--accent)}
       interval: () => ({ m: 36, km: 60000 }),
       why: 'Смазка в редукторе, который передаёт вращение мотора на колёса. Спецификация CA-DHTF-1, около 0,75 л.' },
     { id: 'anticor', group: 'regular', name: 'Антикоррозийная защита кузова', method: 'W', label: 'мой пункт, обработка', dealer: false,
+      dyn: S => ({ m: Number.isInteger(Number(S.anticorMonths)) && Number(S.anticorMonths) > 0 ? Number(S.anticorMonths) : 24 }),
       interval: () => ({ m: 24 }),
-      why: 'Мой пункт, не из регламента производителя: обработка раз в 24 месяца без привязки к пробегу. Отсчёт от получения машины, после выполнения — от последней обработки. Как обработка влияет на гарантию кузова, уточните у дилера.' },
+      why: 'Мой пункт, не из регламента производителя: интервал обработки задаёте вы (по умолчанию 24 месяца) без привязки к пробегу. Отсчёт от получения машины, после выполнения — от последней обработки. Как обработка влияет на гарантию кузова, уточните у дилера.' },
+    { id: 'anticor_check', group: 'personalCheck', name: 'Гарантийный осмотр антикора', method: 'I', label: 'мой пункт, рекомендация антикор-центра', dealer: false, interval: () => ({ m: 5 }), why: 'Осмотр по рекомендации антикор-центра, не регламент производителя. По умолчанию через 5 месяцев после обработки. Выполнение осмотра не сдвигает срок повторной обработки; следующий осмотр назначается отдельно.' },
     { id: 'wash', group: 'regular', name: 'Мойка автомобиля', method: 'W', label: 'мой пункт', dealer: false,
       dyn: (S) => S.washInterval && Number(S.washInterval.value) > 0 ? (S.washInterval.unit === 'days' ? { d: Math.max(1, Math.round(Number(S.washInterval.value))) } : S.washInterval.unit === 'weeks' ? { d: Math.max(1, Math.round(Number(S.washInterval.value))) * 7 } : { m: Math.max(1, Math.round(Number(S.washInterval.value))) }) : (Number(S.washDays) > 0 ? { d: Math.max(1, Math.round(Number(S.washDays))) } : { m: 1 }),
       interval: () => ({ m: 1 }),
@@ -741,15 +758,28 @@ footer a{color:var(--accent)}
     return { v: 0, src: 'none' };
   }
 
+  function anticorPlan(S) {
+    const treatment = lastLog(S.logs, 'anticor');
+    if (!treatment || !parseDate(treatment.d)) return null;
+    const config = S.anticorCheck || {};
+    const months = Number.isInteger(Number(config.months)) && Number(config.months) > 0 ? Number(config.months) : 5;
+    const exact = config.dateFor === treatment.id && parseDate(config.date);
+    const due = exact || addMonths(parseDate(treatment.d), months);
+    const rev = config.rev || '';
+    const completed = (S.logs || []).some(l => l.item === 'anticor_check' && l.anticorFor === treatment.id && (l.anticorSchedule || '') === rev);
+    return { treatment, months, due, exact: !!exact, rev, completed };
+  }
+
   function computeItem(item, S, today) {
-    const done = lastLog(S.logs, item.id);
-    const iv = item.dyn ? item.dyn(S, !!done) : item.interval(!!done);
+    const plan = item.id === 'anticor_check' ? anticorPlan(S) : null;
+    const done = item.id === 'anticor_check' ? null : lastLog(S.logs, item.id);
+    const iv = plan ? { m: plan.months } : item.dyn ? item.dyn(S, !!done) : item.interval(!!done);
     const del = parseDate(S.delivery);
-    const base = done ? { d: parseDate(done.d), km: done.km } : (del ? { d: del, km: S.deliveryKm || 0 } : null);
+    const base = plan ? { d: parseDate(plan.treatment.d), km: plan.treatment.km } : done ? { d: parseDate(done.d), km: done.km } : (del ? { d: del, km: S.deliveryKm || 0 } : null);
     const out = { item, iv, done, base, ready: !!base };
     if (!base) return out;
     const km = currentKm(S);
-    const dueDate = iv.d ? addDays(base.d, iv.d) : addMonths(base.d, iv.m);
+    const dueDate = plan ? plan.due : iv.d ? addDays(base.d, iv.d) : addMonths(base.d, iv.m);
     const hasKm = iv.km > 0;
     const dueKm = hasKm ? base.km + iv.km : null;
     const pd = perDay(S, today);
@@ -772,7 +802,10 @@ footer a{color:var(--accent)}
 
   function activeItems(S) {
     const heavy = S.heavy || {};
-    return ITEMS.filter(it => it.group === 'regular' || it.conds.some(c => heavy[c]));
+    return ITEMS.filter(it => {
+      if (it.id === 'anticor_check') { const p = anticorPlan(S); return !!p && !p.completed; }
+      return it.group === 'regular' || (it.conds || []).some(c => heavy[c]);
+    });
   }
   function computeAll(S, today) {
     const list = activeItems(S).map(it => computeItem(it, S, today));
@@ -786,7 +819,7 @@ footer a{color:var(--accent)}
     return list;
   }
 
-  const api = { tokenize, stem, buildIndex, search, snippet, highlightHTML, expandQuery, ITEMS, COND, computeItem, computeAll, activeItems, parseDate, iso, addMonths, addDays, days, fmt, lastLog, currentKm, perDay };
+  const api = { anticorPlan, tokenize, stem, buildIndex, search, snippet, highlightHTML, expandQuery, ITEMS, COND, computeItem, computeAll, activeItems, parseDate, iso, addMonths, addDays, days, fmt, lastLog, currentKm, perDay };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.Q05 = api;
 })(typeof window !== 'undefined' ? window : globalThis);
@@ -969,6 +1002,13 @@ function remain(c) {
   return parts.join(' · ');
 }
 function renderService() {
+  $('#anticorMonths').value = S.anticorMonths || 24;
+  const plan = E.anticorPlan(S);
+  $('#anticorCheckMonths').value = (S.anticorCheck || {}).months || 5;
+  $('#anticorCheckDate').value = plan && plan.exact ? E.iso(plan.due) : '';
+  $('#anticorCheckSave').disabled = !plan;
+  $('#anticorCheckInfo').textContent = !plan ? 'Осмотр появится после отметки об обработке: по умолчанию через 5 месяцев.' : plan.completed ? 'Осмотр выполнен. Следующее напоминание появится только после нового назначения или новой обработки.' : 'Осмотр назначен на ' + E.fmt(plan.due) + ', от обработки ' + E.fmt(E.parseDate(plan.treatment.d)) + '.';
+
   $('#delivery').value = S.delivery || '';
   $('#deliveryKm').value = S.deliveryKm || '';
   $('#washDays').value = S.washInterval ? S.washInterval.value : (S.washDays || 1);
@@ -998,18 +1038,18 @@ function renderService() {
     const it = c.item;
     const washWarning = it.id === 'wash' && S.heavy && (S.heavy.D || S.heavy.E) ? '<p class="note small">Совет из инструкции: после поездок по солёным дорогам мойте машину сразу (стр. 444), не ждите планового срока. Перед автомойкой включите «Режим мойки» (стр. 208).</p>' : '';
     const head = washWarning + `<div class="row"><h3>${esc(it.name)} <span class="muted small">(${itemLabel(it)}${it.dealer ? ', в сервисе' : ''})</span></h3>${c.ready ? `<span class="pill ${c.status}">${statusLabel(c.status)}</span>` : '<span class="pill idle">Ждёт даты</span>'}</div>`;
-    if (!c.ready) return `<article class="item">${head}<div class="meta"><span>Интервал: ${ivText(c.iv)}</span><span>${esc(it.why)}</span></div></article>`;
+    if (!c.ready) return `<article class="item">${head}<div class="meta"><span>Интервал: ${it.id === 'anticor_check' ? (E.anticorPlan(S).exact ? 'разовый, назначена точная дата' : 'разовый, через ' + c.iv.m + ' мес. после обработки') : ivText(c.iv)}</span><span>${esc(it.why)}</span></div></article>`;
     const w = Math.min(100, Math.round(c.frac * 100));
     const cs = costStats().by[it.id];
     const spent = cs && cs.sum > 0 ? '<span>Потрачено: <b>' + fmtMoney(cs.sum) + '</b>, раз: ' + cs.n + '</span>' : '';
-    const last = c.done ? 'Последний раз: <b>' + E.fmt(E.parseDate(c.done.d)) + ', ' + (Number.isFinite(c.done.km) ? fmtKm(c.done.km) + ' км' : 'пробег не указан') + '</b>' : 'Отсчёт идёт с момента получения';
+    const last = it.id === 'anticor_check' ? 'Отсчёт от обработки: <b>' + E.fmt(c.base.d) + '</b>' : c.done ? 'Последний раз: <b>' + E.fmt(E.parseDate(c.done.d)) + ', ' + (Number.isFinite(c.done.km) ? fmtKm(c.done.km) + ' км' : 'пробег не указан') + '</b>' : 'Отсчёт идёт с момента получения';
     const nxt = 'Следующий раз: <b>до ' + E.fmt(c.dueDate) + '</b>' + (c.hasKm ? ' или <b>при ' + fmtKm(c.dueKm) + ' км</b>' : '');
     const proj = c.byKm ? `<span>По вашему пробегу срок наступит раньше, около <b>${E.fmt(c.nextDate)}</b>.</span>` : '';
     return `<article class="item ${c.status}">${head}
-      <div class="meta"><span>Интервал: ${ivText(c.iv)}</span><span>${last}</span><span>${nxt}</span>${proj}<span>Осталось: ${esc(remain(c))}</span>${spent}</div>
+      <div class="meta"><span>Интервал: ${it.id === 'anticor_check' ? (E.anticorPlan(S).exact ? 'разовый, назначена точная дата' : 'разовый, через ' + c.iv.m + ' мес. после обработки') : ivText(c.iv)}</span><span>${last}</span><span>${nxt}</span>${proj}<span>Осталось: ${esc(remain(c))}</span>${spent}</div>
       <div class="bar" role="img" aria-label="Использовано ${w}% интервала"><i style="width:${w}%"></i></div>
       <details><summary>Зачем это нужно</summary><p class="small muted" style="margin:4px 0">${esc(it.why)}</p></details>
-      <div><button class="btn small" type="button" data-done="${it.id}">Отметить выполненным</button></div></article>`;
+      <div><button class="btn small" type="button" data-done="${it.id}">${it.id === 'anticor_check' ? 'Осмотр выполнен' : 'Отметить выполненным'}</button></div></article>`;
   }).join('');
   // тяжёлые условия
   $('#heavy').innerHTML = Object.keys(E.COND).map(k => `<label for="h_${k}"><input type="checkbox" id="h_${k}" data-heavy="${k}" ${S.heavy && S.heavy[k] ? 'checked' : ''}><span>${esc(E.COND[k])}</span></label>`).join('');
@@ -1019,6 +1059,19 @@ function renderService() {
   $('#logs').innerHTML = logs.length ? logs.map((l, i) => `<div class="log"><span><b>${esc(names[l.item] || (l.item.startsWith('expense:') ? l.item.slice(8) : l.item))}</b><br><span class="muted small">${E.fmt(E.parseDate(l.d))}, ${Number.isFinite(l.km) ? fmtKm(l.km) + ' км' : 'без пробега'} · ${l.cost != null ? fmtMoney(l.cost) : 'сумма не указана'}${l.note ? '<br>' + esc(l.note) : ''}</span></span><span class="btns"><button class="linkbtn acc" type="button" data-edit="${esc(l.id)}">Изменить</button><button class="linkbtn" type="button" data-del="${esc(l.id)}">Удалить</button></span></div>`).join('') : '<p class="muted small" style="margin:0">Пока ничего не отмечено. После обслуживания нажмите «Отметить выполненным» у нужного пункта, и срок следующего пересчитается.</p>';
   renderCosts();
 }
+$('#anticorMonths').addEventListener('change', e => {
+  const value = Number(e.target.value);
+  if (!Number.isInteger(value) || value < 1) { e.target.reportValidity(); return; }
+  S.anticorMonths = value; save(); renderService();
+});
+$('#anticorCheckSave').addEventListener('click', () => {
+  const p = E.anticorPlan(S), months = Number($('#anticorCheckMonths').value), date = $('#anticorCheckDate').value;
+  if (!p) return;
+  if (!Number.isInteger(months) || months < 1) { $('#anticorCheckMonths').reportValidity(); return; }
+  if (date && (!E.parseDate(date) || date < p.treatment.d)) { $('#anticorCheckInfo').textContent = 'Дата осмотра не может быть раньше обработки.'; return; }
+  S.anticorCheck = Object.assign({}, S.anticorCheck, { months, date, dateFor: p.treatment.id, rev: String(Date.now()) + '-' + Math.random().toString(36).slice(2) });
+  save(); renderService();
+});
 $('#delivery').addEventListener('change', e => { S.delivery = e.target.value; save(); renderService(); });
 $('#deliveryKm').addEventListener('change', e => { S.deliveryKm = Math.max(0, Math.round(+e.target.value || 0)); save(); renderService(); });
 function setWashInterval() { S.washInterval = { value: Math.max(1, Math.round(+$('#washDays').value || 1)), unit: $('#washUnit').value }; save(); renderService(); }
@@ -1071,6 +1124,10 @@ $('#mform').addEventListener('submit', e => {
   const old = modalEdit ? S.logs.find(l => l.id === modalEdit) : null;
   if (old) { old.d = d; if (!expense) old.km = km; old.cost = cost; old.note = note; old.item = item; }
   else S.logs.push({ id: String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8), item, d, ...(expense ? {} : {km}), cost, note });
+  if (item === 'anticor_check' && !old) {
+    const p = E.anticorPlan(S), entry = S.logs[S.logs.length - 1];
+    if (p) { entry.anticorFor = p.treatment.id; entry.anticorSchedule = p.rev; }
+  }
   modalEdit = null;
   if (!expense && km > curKm()) { S.odo = (S.odo || []).filter(o => o.d !== d); S.odo.push({ d, km }); }
   save(); $('#modal').hidden = true; renderService();
